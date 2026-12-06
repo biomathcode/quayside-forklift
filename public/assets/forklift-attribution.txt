@@ -1,0 +1,6 @@
+Fork Lift by shivraj
+https://blendswap.com/blend/16358
+Creative Commons Attribution 3.0 Unported
+https://creativecommons.org/licenses/by/3.0/
+
+Adapted from the supplied Blender model for real-time rendering and gameplay. The web export groups the vehicle into movable assemblies and simplifies geometry and materials.
