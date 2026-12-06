@@ -2,6 +2,8 @@
 
 [Open the simulation](https://biomathcode.github.io/quayside-forklift/)
 
+![Quayside Forklift Simulation](docs/preview.png)
+
 Quayside is a browser-based forklift operator training simulation. Use the supplied forklift to lift containers, work around obstacles, and place each load in its assigned bay. All three scenarios are available from the shift selector.
 
 | Shift | Scenario |
