@@ -337,6 +337,7 @@ export function createSimulation(stageIndex = 0) {
       item.delivered = true;
       sim.delivered += 1;
       sim.complete = sim.delivered === cargo.length;
+      if (sim.complete) player.speed = 0;
       return feedback("success", `${item.id} delivered to bay ${target.id}.`);
     }
 

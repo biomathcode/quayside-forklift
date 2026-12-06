@@ -253,6 +253,11 @@ body.expanded .scene-top { top: max(12px, env(safe-area-inset-top)); }
   .control-bar { justify-content: end; }
 }
 
+@media (orientation: portrait) and (max-width: 760px) {
+  .scene-bottom { top: 49px; bottom: auto; align-items: start; }
+  body.expanded .scene-bottom { top: calc(52px + env(safe-area-inset-top)); }
+}
+
 @media (max-height: 500px) and (orientation: landscape) and (pointer: coarse) {
   .header-inner { min-height: 46px; padding-inline: 10px; }
   .brand-icon { width: 32px; height: 32px; }

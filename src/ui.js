@@ -227,9 +227,10 @@ export function showDialog(ui, mode, state, telemetry) {
       <span class="dialog-icon">${icon('check', 24)}</span>
       <h2 id="dialog-title">${next ? 'Shift complete' : 'Final shift complete'}</h2>
       <p>All ${state.cargo.length} loads are in their assigned bays.</p>
-      <div class="result-stats"><div><strong>${clockText(state.elapsed)}</strong><span>SHIFT TIME</span></div><div><strong>${state.bumps}</strong><span>CONTACTS</span></div></div>
+      <div class="result-stats"><div><strong>${clockText(state.elapsed)}</strong><span>SHIFT TIME</span></div><div><strong>${telemetry.getSummary().contacts}</strong><span>CONTACTS</span></div></div>
       <button type="button" class="primary-button" data-command="${next ? 'next' : 'restart'}">${next ? 'Next shift' : 'Replay shift'} ${icon('go', 17)}</button>
       <button type="button" class="dialog-secondary" data-command="telemetry">View telemetry</button>
+      ${next ? '<button type="button" class="dialog-secondary" data-command="restart">Replay shift</button>' : ''}
     `;
   } else {
     content = `
