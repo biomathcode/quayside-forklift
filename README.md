@@ -4,13 +4,16 @@
 
 ![Quayside Forklift Simulation](docs/preview.png)
 
-Quayside is a browser-based forklift operator training simulation. Use the supplied forklift to lift containers, work around obstacles, and place each load in its assigned bay. All three scenarios are available from the shift selector.
+Quayside is a browser-based forklift operator training simulation. Use the supplied forklift to lift containers, work around obstacles, handle changing yard surfaces and ramps, and place each load in its assigned bay. All six scenarios are available from the shift selector.
 
-| Shift | Scenario |
-| --- | --- |
-| **Intake lane** | Pick up two containers and place them in ground-level bays. |
-| **Switchback** | Carry three loads through narrow storage lanes and around barriers. |
-| **High stack** | Unload a raised rack, place cargo on an elevated bay, and build a two-container stack in delivery order. |
+| Shift | Terrain | Scenario |
+| --- | --- | --- |
+| **Intake lane** | Concrete | Pick up two containers and place them in ground-level bays. |
+| **Switchback** | Concrete | Carry three loads through narrow storage lanes and around barriers. |
+| **High stack** | Concrete | Unload a raised rack, place cargo on an elevated bay, and build a two-container stack in delivery order. |
+| **Rain pier** | Wet tarmac | Brake early across standing puddles, clear a raised rack, and align a rotated bay. |
+| **Gravel annex** | Gravel & pads | Manage rolling resistance across loose gravel lanes and build a two-tier stack on the north concrete pad. |
+| **Steel wharf** | Steel ramp & deck | Climb the sloped steel ramp to stack cargo on the raised 0.85 m deck and rotate the upper rack load. |
 
 ## Operate the forklift
 
@@ -20,9 +23,11 @@ Quayside is a browser-based forklift operator training simulation. Use the suppl
 | Raise / lower forks | Q / E | Hold the fork buttons |
 | Grab / place | Space | Grab / Place |
 | Change camera | C | Camera button |
+| Mute / unmute sound | M | Sound button |
+| Restart shift | R | Restart shift |
 | Pause or resume | Esc | Pause button |
 
-Line up with the fork pockets and match the height shown in the yard. Stop or slow to a crawl before grabbing or placing a load. Raise for clearance before approaching an elevated bay, then lower to the indicated height. The yard map shows the forklift, unplaced containers, and target bays. Camera modes include a north-facing yard view, a chase view, and an overhead view.
+Line up with the fork pockets and match the height shown on the yard and fork-height target marker. Stop or slow to a crawl before grabbing or placing a load. Raise for clearance before approaching an elevated bay, then lower to the indicated height. The yard map shows the forklift, terrain features, unplaced containers, and target bays. Camera modes include a north-facing yard view, a chase view, an overhead view, and a mast-mounted fork cam. Completing a shift awards 1–3 stars and records your personal best time locally.
 
 ## Digital twin telemetry
 

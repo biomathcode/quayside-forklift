@@ -26,6 +26,10 @@ const icons = {
   pulse: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M5 17v4h14v-4"/>',
   speed: '<path d="M4 18a8 8 0 1 1 16 0H4Zm8-2 4-5"/>',
+  sound: '<path d="M11 5 6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6"/>',
+  mute: '<path d="M11 5 6 9H3v6h3l5 4V5Zm5 4 6 6m0-6-6 6"/>',
+  star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.8 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>',
+  terrain: '<path d="m3 18 5-7 4 5 3-4 6 6H3Z"/>',
 };
 
 export function icon(name, size = 19) {
@@ -52,6 +56,7 @@ export function setupInterface() {
         </div>
         <div class="header-actions">
           <span id="shift-status" class="shift-status"><i></i> <span>ON SHIFT</span></span>
+          <button type="button" class="toolbar-button" id="audio-button" aria-label="Toggle sound" aria-pressed="false">${icon('sound', 18)}<span>Sound</span></button>
           <button type="button" class="toolbar-button" id="telemetry-button" aria-label="Telemetry">${icon('pulse', 18)}<span>Telemetry</span></button>
           <button type="button" class="toolbar-button" id="help-button" aria-label="Controls">${icon('help', 18)}<span>Controls</span></button>
           <button type="button" class="toolbar-button" id="pause-button" aria-label="Pause">${icon('pause', 18)}<span>Pause</span></button>
@@ -76,7 +81,10 @@ export function setupInterface() {
           <div class="viewport-shade" aria-hidden="true"></div>
 
           <div class="scene-top">
-            <div class="view-label"><i></i><span id="view-label">YARD VIEW</span></div>
+            <div class="scene-badges">
+              <div class="view-label"><i></i><span id="view-label">YARD VIEW</span></div>
+              <div class="terrain-label" id="terrain-badge">${icon('terrain', 13)}<span id="terrain-label">CONCRETE</span></div>
+            </div>
             <div class="scene-tools">
               <span class="clock">${icon('clock', 15)} <span id="clock">00:00</span></span>
               <button id="camera-button" class="scene-button" aria-label="Change camera" title="Change camera (C)">${icon('camera', 17)}</button>
@@ -99,7 +107,7 @@ export function setupInterface() {
               <div class="instrument-reading">
                 <span class="instrument-symbol">${icon('lift', 18)}</span>
                 <div><strong id="height">0.12 <small>m</small></strong><span>FORK HEIGHT</span></div>
-                <div class="height-meter" aria-hidden="true"><i id="height-fill"></i></div>
+                <div class="height-meter" aria-hidden="true"><i id="height-fill"></i><b id="height-target" hidden></b></div>
               </div>
             </div>
           </div>
@@ -148,6 +156,8 @@ export function setupInterface() {
           <span>${key('Q')}${key('E')} <b>Forks</b></span>
           <span>${key('Space')} <b>Grab / place</b></span>
           <span>${key('C')} <b>Camera</b></span>
+          <span>${key('M')} <b>Sound</b></span>
+          <span>${key('R')} <b>Restart</b></span>
         </div>
         <button type="button" id="restart-button" class="restart-button">${icon('restart', 18)} Restart shift</button>
       </footer>
@@ -165,7 +175,7 @@ export function setupInterface() {
   );
 }
 
-export function showDialog(ui, mode, state, telemetry) {
+export function showDialog(ui, mode, state, telemetry, summaryExtra = {}) {
   const dialog = ui['game-dialog'];
   const close = `<button type="button" class="toolbar-button dialog-close" data-command="close" aria-label="Close">${icon('close')}</button>`;
   let content;
@@ -180,6 +190,8 @@ export function showDialog(ui, mode, state, telemetry) {
         <div><span>Raise / lower forks</span><span>${key('Q')}${key('E')}</span></div>
         <div><span>Grab / place a load</span><span>${key('Space')}</span></div>
         <div><span>Change camera</span><span>${key('C')}</span></div>
+        <div><span>Mute / unmute sound</span><span>${key('M')}</span></div>
+        <div><span>Restart current shift</span><span>${key('R')}</span></div>
         <div><span>Pause or resume</span><span>${key('Esc')}</span></div>
       </div>
       <p>Line up with a load’s fork pockets and match its height. Grab, raise for clearance, then lower into the matching bay. On touchscreens, hold a drive arrow and slide left or right to steer with one thumb.</p>
@@ -229,11 +241,20 @@ export function showDialog(ui, mode, state, telemetry) {
     return;
   } else if (mode === 'complete') {
     const next = state.stage.id < STAGES.length;
+    const stars = summaryExtra.stars ?? 1;
+    const bestTime = summaryExtra.bestTime;
+    const contacts = telemetry.getSummary().contacts;
+    const starRow = [1, 2, 3].map((n) => `<span class="${n <= stars ? 'lit' : ''}">${icon('star', 18)}</span>`).join('');
     content = `
       <span class="dialog-icon">${icon('check', 24)}</span>
-      <h2 id="dialog-title">${next ? 'Shift complete' : 'Final shift complete'}</h2>
-      <p>All ${state.cargo.length} loads are in their assigned bays.</p>
-      <div class="result-stats"><div><strong>${clockText(state.elapsed)}</strong><span>SHIFT TIME</span></div><div><strong>${telemetry.getSummary().contacts}</strong><span>CONTACTS</span></div></div>
+      <h2 id="dialog-title">${next ? 'Shift complete' : 'All shifts complete'}</h2>
+      <div class="result-stars" aria-label="${stars} of 3 stars">${starRow}</div>
+      <p>All ${state.cargo.length} loads are in their assigned bays on ${state.stage.name}.</p>
+      <div class="result-stats">
+        <div><strong>${clockText(state.elapsed)}</strong><span>SHIFT TIME</span></div>
+        <div><strong>${contacts}</strong><span>CONTACTS</span></div>
+        <div><strong>${bestTime == null ? clockText(state.elapsed) : clockText(bestTime)}</strong><span>BEST TIME</span></div>
+      </div>
       <button type="button" class="primary-button" data-command="${next ? 'next' : 'restart'}">${next ? 'Next shift' : 'Replay shift'} ${icon('go', 17)}</button>
       <button type="button" class="dialog-secondary" data-command="telemetry">View telemetry</button>
       ${next ? '<button type="button" class="dialog-secondary" data-command="restart">Replay shift</button>' : ''}
@@ -260,12 +281,24 @@ export function clockText(duration) {
   return [Math.floor(seconds / 60), seconds % 60].map((part) => String(part).padStart(2, '0')).join(':');
 }
 
-export function updateManifest(ui, simulation, stageIndex, completed) {
+export function updateManifest(ui, simulation, stageIndex, completed, records = new Map()) {
   for (const button of document.querySelectorAll('[data-stage]')) {
     const index = Number(button.dataset.stage);
     if (index === stageIndex) button.setAttribute('aria-current', 'step');
     else button.removeAttribute('aria-current');
     button.classList.toggle('cleared', completed.has(index));
+    const record = records.get(index);
+    let badge = button.querySelector('.stage-stars');
+    if (record?.stars) {
+      if (!badge) {
+        badge = document.createElement('small');
+        badge.className = 'stage-stars';
+        button.append(badge);
+      }
+      badge.textContent = `${'★'.repeat(record.stars)}`;
+    } else if (badge) {
+      badge.remove();
+    }
   }
 
   ui['stage-count'].textContent = `SHIFT ${stageNumber(stageIndex)} / ${stageNumber(STAGES.length - 1)}`;
@@ -339,6 +372,26 @@ export function drawMap(canvas, simulation) {
   context.strokeRect(x(maxX), y(maxZ), x(minX) - x(maxX), y(minZ) - y(maxZ));
   context.setLineDash([]);
 
+  for (const patch of simulation.stage.patches ?? []) {
+    context.fillStyle = patch.shape === 'ellipse' ? 'rgba(92, 148, 182, 0.28)' : 'rgba(130, 136, 126, 0.28)';
+    if (patch.shape === 'ellipse') {
+      context.beginPath();
+      context.ellipse(x(patch.x), y(patch.z), patch.rx * scale, patch.rz * scale, 0, 0, Math.PI * 2);
+      context.fill();
+    } else {
+      context.fillRect(x(patch.x + patch.w / 2), y(patch.z + patch.d / 2), patch.w * scale, patch.d * scale);
+    }
+  }
+
+  for (const zone of simulation.stage.elevations ?? []) {
+    const w = (zone.maxX - zone.minX) * scale;
+    const d = (zone.maxZ - zone.minZ) * scale;
+    context.fillStyle = zone.type === 'ramp' ? 'rgba(217, 156, 59, 0.18)' : 'rgba(91, 118, 128, 0.28)';
+    context.fillRect(x(zone.maxX), y(zone.maxZ), w, d);
+    context.strokeStyle = zone.type === 'ramp' ? '#b88332' : '#587480';
+    context.strokeRect(x(zone.maxX), y(zone.maxZ), w, d);
+  }
+
   context.fillStyle = '#4d5149';
   for (const obstacle of simulation.stage.obstacles) {
     context.fillRect(x(obstacle.x + obstacle.w / 2), y(obstacle.z + obstacle.d / 2), obstacle.w * scale, obstacle.d * scale);
@@ -346,11 +399,19 @@ export function drawMap(canvas, simulation) {
 
   for (const cargo of simulation.cargo) {
     const target = cargo.target;
+    context.save();
+    context.translate(x(target.x), y(target.z));
+    context.rotate(-(target.yaw ?? 0));
     context.strokeStyle = cargo.delivered ? '#54665b' : '#8cd9be';
-    context.strokeRect(x(target.x) - 4, y(target.z) - 3, 8, 6);
+    context.strokeRect(-4, -3, 8, 6);
+    context.restore();
     if (cargo.delivered || cargo === simulation.carried) continue;
+    context.save();
+    context.translate(x(cargo.x), y(cargo.z));
+    context.rotate(-(cargo.yaw ?? 0));
     context.fillStyle = '#eddecd';
-    context.fillRect(x(cargo.x) - 3, y(cargo.z) - 3, 6, 6);
+    context.fillRect(-3, -3, 6, 6);
+    context.restore();
   }
 
   const { player } = simulation;

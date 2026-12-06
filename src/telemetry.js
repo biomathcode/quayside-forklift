@@ -23,6 +23,7 @@ function interpolate(from, to, progress) {
   const blend = (left, right) => left + (right - left) * progress;
   return {
     x: blend(from.x, to.x),
+    y: blend(from.y ?? 0, to.y ?? 0),
     z: blend(from.z, to.z),
     yaw: from.yaw + angleDifference(to.yaw, from.yaw) * progress,
     speed: blend(from.speed, to.speed),
@@ -124,7 +125,7 @@ export function createTelemetry(sim, { now = () => new Date() } = {}) {
     if (item !== sim.carried) return item;
     return {
       x: vehiclePose.x + Math.sin(vehiclePose.yaw) * FORK_CENTER,
-      y: vehiclePose.liftHeight - CARGO.pickupHeight,
+      y: (vehiclePose.y ?? 0) + vehiclePose.liftHeight - CARGO.pickupHeight,
       z: vehiclePose.z + Math.cos(vehiclePose.yaw) * FORK_CENTER,
       yaw: vehiclePose.yaw + angleDifference(item.yaw, sim.player.yaw),
     };

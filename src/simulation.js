@@ -1,4 +1,4 @@
-import { CARGO, STAGES } from "./stages.js";
+import { CARGO, STAGES, TERRAINS } from "./stages.js";
 
 export const FORK_CENTER = 2.6;
 export const MIN_LIFT = CARGO.pickupHeight;
@@ -77,12 +77,84 @@ function axis(input, key) {
 
 export function createSimulation(stageIndex = 0) {
   const stage = STAGES[stageIndex] ?? STAGES[0];
+  const terrain = TERRAINS[stage.terrain ?? "concrete"] ?? TERRAINS.concrete;
+  const patches = stage.patches ?? [];
+  const elevations = stage.elevations ?? [];
   const obstacles = stage.obstacles.map((obstacle) => ({
     ...obstacle,
     y: obstacle.y ?? 0,
     rect: rectangle(obstacle.x, obstacle.z, obstacle.w, obstacle.d, obstacle.yaw),
   }));
-  const player = { ...stage.spawn, speed: 0, steer: 0, liftHeight: MIN_LIFT };
+
+  function elevationAt(x, z) {
+    let height = 0;
+    let label = null;
+    let onRamp = false;
+    for (const zone of elevations) {
+      if (x < zone.minX || x > zone.maxX || z < zone.minZ || z > zone.maxZ) continue;
+      if (zone.type === "ramp") {
+        const span = zone.maxZ - zone.minZ || 1;
+        const t = clamp((z - zone.minZ) / span, 0, 1);
+        const h = zone.startY + (zone.endY - zone.startY) * t;
+        if (h >= height) {
+          height = h;
+          label = zone.label ?? null;
+          onRamp = true;
+        }
+      } else if (zone.type === "platform" && zone.y >= height) {
+        height = zone.y;
+        label = zone.label ?? null;
+        onRamp = false;
+      }
+    }
+    return { height, label, onRamp };
+  }
+
+  function groundHeightAt(x, z) {
+    return elevationAt(x, z).height;
+  }
+
+  function surfaceAt(x, z) {
+    const elev = elevationAt(x, z);
+    for (const patch of patches) {
+      const hit = patch.shape === "ellipse"
+        ? ((x - patch.x) / patch.rx) ** 2 + ((z - patch.z) / patch.rz) ** 2 <= 1
+        : Math.abs(x - patch.x) <= patch.w / 2 && Math.abs(z - patch.z) <= patch.d / 2;
+      if (hit) {
+        return {
+          speedFactor: patch.speedFactor ?? terrain.speedFactor,
+          accelFactor: patch.accelFactor ?? terrain.accelFactor,
+          brakeFactor: patch.brakeFactor ?? terrain.brakeFactor,
+          steerFactor: patch.steerFactor ?? terrain.steerFactor,
+          label: patch.label ?? terrain.label,
+        };
+      }
+    }
+    return {
+      speedFactor: terrain.speedFactor,
+      accelFactor: terrain.accelFactor,
+      brakeFactor: terrain.brakeFactor,
+      steerFactor: terrain.steerFactor,
+      label: elev.label ?? terrain.label,
+    };
+  }
+
+  function pitchAt(pose) {
+    if (!elevations.length) return 0;
+    const front = offset(pose, 0.95);
+    const rear = offset(pose, -0.95);
+    return Math.atan2(groundHeightAt(rear.x, rear.z) - groundHeightAt(front.x, front.z), 1.9);
+  }
+
+  const spawnY = groundHeightAt(stage.spawn.x, stage.spawn.z);
+  const player = {
+    ...stage.spawn,
+    y: spawnY,
+    pitch: pitchAt(stage.spawn),
+    speed: 0,
+    steer: 0,
+    liftHeight: MIN_LIFT,
+  };
   const cargo = stage.cargo.map((item) => ({ ...item, delivered: false }));
   let lastBump = -Infinity;
   let carryFlip = 0;
@@ -91,6 +163,7 @@ export function createSimulation(stageIndex = 0) {
 
   const sim = {
     stage,
+    terrain,
     player,
     cargo,
     carried: null,
@@ -101,6 +174,7 @@ export function createSimulation(stageIndex = 0) {
     blocked: false,
     liftBlocked: false,
     feedback: null,
+    surfaceLabel: surfaceAt(player.x, player.z).label,
     get activeCargo() {
       return this.carried ?? cargo.find((item) => !item.delivered) ?? null;
     },
@@ -117,9 +191,10 @@ export function createSimulation(stageIndex = 0) {
   }
 
   function carriedPose(pose, liftHeight, flip = carryFlip) {
+    const baseY = pose.y ?? groundHeightAt(pose.x, pose.z);
     return {
       ...offset(pose, FORK_CENTER),
-      y: liftHeight - CARGO.pickupHeight,
+      y: baseY + liftHeight - CARGO.pickupHeight,
       yaw: pose.yaw + flip,
     };
   }
@@ -149,23 +224,25 @@ export function createSimulation(stageIndex = 0) {
   }
 
   function canMove(pose, liftHeight) {
+    const poseY = pose.y ?? groundHeightAt(pose.x, pose.z);
     const body = bodyRectangle(pose);
     if (
       !isInBounds(body, stage.bounds) ||
-      hitsObstacles(body, 0, BODY_HEIGHT) ||
-      hitsCargo(body, 0, BODY_HEIGHT, sim.carried)
+      hitsObstacles(body, poseY, poseY + BODY_HEIGHT) ||
+      hitsCargo(body, poseY, poseY + BODY_HEIGHT, sim.carried)
     ) return false;
 
     const forkCenter = offset(pose, 2.3);
     const forks = rectangle(forkCenter.x, forkCenter.z, 1.22, 1, pose.yaw);
+    const worldForkHeight = poseY + liftHeight;
     if (
       !isInBounds(forks, stage.bounds) ||
-      hitsObstacles(forks, liftHeight - 0.05, liftHeight) ||
-      hitsCargo(forks, liftHeight - 0.05, liftHeight, sim.carried, CARGO.palletHeight)
+      hitsObstacles(forks, worldForkHeight - 0.05, worldForkHeight) ||
+      hitsCargo(forks, worldForkHeight - 0.05, worldForkHeight, sim.carried, CARGO.palletHeight)
     ) return false;
 
     if (!sim.carried) return true;
-    const load = carriedPose(pose, liftHeight);
+    const load = carriedPose({ ...pose, y: poseY }, liftHeight);
     const footprint = cargoRectangle(load);
     const top = load.y + CARGO.height;
     return (
@@ -176,13 +253,17 @@ export function createSimulation(stageIndex = 0) {
   }
 
   function step(dt, drive, turn, lift) {
-    player.steer = approach(player.steer, turn, dt * 8);
+    const surface = surfaceAt(player.x, player.z);
+    sim.surfaceLabel = surface.label;
+    player.steer = approach(player.steer, turn * surface.steerFactor, dt * 8);
     const loadFactor = sim.carried ? 0.76 : 1;
     const highFactor = player.liftHeight > 1.35 ? 0.68 : 1;
+    const slopeFactor = player.pitch < -0.02 && drive > 0 ? 0.88 : 1;
     const maxSpeed = drive < 0 ? 3.4 : 5.3;
-    const goal = drive * maxSpeed * loadFactor * highFactor;
+    const goal = drive * maxSpeed * loadFactor * highFactor * surface.speedFactor * slopeFactor;
     const braking = !drive || Math.sign(drive) !== Math.sign(player.speed);
-    player.speed = approach(player.speed, goal, dt * (braking ? 12 : 5.2));
+    const rate = braking ? 12 * surface.brakeFactor : 5.2 * surface.accelFactor;
+    player.speed = approach(player.speed, goal, dt * rate);
 
     if (lift) {
       const nextHeight = clamp(player.liftHeight + lift * dt * 1.6, MIN_LIFT, MAX_LIFT);
@@ -196,10 +277,14 @@ export function createSimulation(stageIndex = 0) {
       const distance = player.speed * dt;
       const radius = sim.carried ? 2.35 : 2.05;
       const angle = distance * player.steer / radius;
+      const nextPos = offset({ ...player, yaw: player.yaw + angle / 2 }, distance);
+      const nextYaw = Math.atan2(Math.sin(player.yaw + angle), Math.cos(player.yaw + angle));
       const next = {
-        ...offset({ ...player, yaw: player.yaw + angle / 2 }, distance),
-        yaw: Math.atan2(Math.sin(player.yaw + angle), Math.cos(player.yaw + angle)),
+        ...nextPos,
+        y: groundHeightAt(nextPos.x, nextPos.z),
+        yaw: nextYaw,
       };
+      next.pitch = pitchAt(next);
 
       if (canMove(next, player.liftHeight)) {
         Object.assign(player, next);
@@ -254,7 +339,7 @@ export function createSimulation(stageIndex = 0) {
     const lateral = dx * Math.cos(pose.yaw) - dz * Math.sin(pose.yaw);
     const longitudinal = dx * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw);
     const angle = Math.acos(Math.min(1, Math.abs(Math.cos(player.yaw - pose.yaw))));
-    const height = player.liftHeight - (pose.y + CARGO.pickupHeight);
+    const height = (player.y + player.liftHeight) - (pose.y + CARGO.pickupHeight);
     const positionReady = Math.abs(lateral) <= POSITION_TOLERANCE && Math.abs(longitudinal) <= POSITION_TOLERANCE;
     let reason = "";
 
@@ -274,6 +359,7 @@ export function createSimulation(stageIndex = 0) {
       longitudinal,
       angle,
       height,
+      targetForkHeight: clamp(pose.y - player.y + CARGO.pickupHeight, MIN_LIFT, MAX_LIFT),
       positionReady,
       ready: !reason,
       reason,
@@ -282,7 +368,8 @@ export function createSimulation(stageIndex = 0) {
 
   function restingHeight(item) {
     const footprint = cargoRectangle(item);
-    const surfaces = [{ height: 0 }];
+    const ground = elevationAt(item.x, item.z);
+    const surfaces = ground.onRamp ? [] : [{ height: ground.height }];
 
     for (const obstacle of obstacles) {
       const xExtent = footprint.hw * Math.abs(footprint.cos) + footprint.hd * Math.abs(footprint.sin);
@@ -306,7 +393,7 @@ export function createSimulation(stageIndex = 0) {
     item.z = pose.z;
     item.y = pose.y;
     item.yaw = pose.yaw;
-    player.liftHeight = pose.y + CARGO.pickupHeight;
+    player.liftHeight = clamp(pose.y - player.y + CARGO.pickupHeight, MIN_LIFT, MAX_LIFT);
     sim.carried = null;
   }
 
@@ -321,7 +408,7 @@ export function createSimulation(stageIndex = 0) {
     if (!sim.carried) {
       if (!ready) return feedback("warning", reason);
       const flip = Math.cos(player.yaw - item.yaw) < 0 ? Math.PI : 0;
-      const height = item.y + CARGO.pickupHeight;
+      const height = clamp(item.y - player.y + CARGO.pickupHeight, MIN_LIFT, MAX_LIFT);
       const load = carriedPose(player, height, flip);
       if (!canPlaceLoad(load, item)) return feedback("warning", "Give the pallet more room.");
       player.liftHeight = height;

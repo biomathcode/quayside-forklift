@@ -7,9 +7,11 @@ import {
   floor,
   Fn,
   fract,
+  instanceIndex,
   length,
   max,
   mix,
+  mod,
   modelViewProjection,
   normalize,
   positionLocal,
@@ -79,8 +81,6 @@ class Batch {
 
   build() {
     const group = new THREE.Group();
-    group.matrixAutoUpdate = false;
-    group.updateMatrix();
     for (const { shape, shadow, items } of this.groups.values()) {
       const mesh = new THREE.InstancedMesh(shape, standard, items.length);
       mesh.castShadow = shadow;
@@ -150,6 +150,182 @@ function sign(parent, lines, x, y, z, w, h, rotation, { ink = '#e8e2ce', paper =
   mesh.updateMatrix();
   mesh.matrixAutoUpdate = false;
   parent.add(mesh);
+}
+
+const TERRAIN_THEMES = {
+  concrete: {
+    horizon: 0xdac9af,
+    zenith: 0x548da6,
+    sunColor: 0xffe9ce,
+    sunIntensity: 2.5,
+    fillColor: 0xaacedd,
+    fillIntensity: 0.26,
+    skyColor: 0xe0eef3,
+    groundColor: 0x99a1a1,
+    skyIntensity: 1.02,
+    waterDeep: 0x153d4a,
+    waterShallow: 0x4d7375,
+    roughness: 0.94,
+    metalness: 0,
+    fogNear: 43,
+    fogFar: 150,
+  },
+  'wet-asphalt': {
+    horizon: 0x98a8b2,
+    zenith: 0x435766,
+    sunColor: 0xdce7f2,
+    sunIntensity: 1.85,
+    fillColor: 0x8ea8ba,
+    fillIntensity: 0.36,
+    skyColor: 0xc2d3de,
+    groundColor: 0x5b6469,
+    skyIntensity: 1.15,
+    waterDeep: 0x0f2530,
+    waterShallow: 0x354c54,
+    roughness: 0.42,
+    metalness: 0.08,
+    fogNear: 34,
+    fogFar: 128,
+  },
+  gravel: {
+    horizon: 0xe3c39b,
+    zenith: 0x4a7b92,
+    sunColor: 0xffdfad,
+    sunIntensity: 2.65,
+    fillColor: 0x9ec0d1,
+    fillIntensity: 0.25,
+    skyColor: 0xe7ecf0,
+    groundColor: 0xa69478,
+    skyIntensity: 1.0,
+    waterDeep: 0x16414d,
+    waterShallow: 0x537673,
+    roughness: 0.98,
+    metalness: 0,
+    fogNear: 45,
+    fogFar: 155,
+  },
+  'steel-deck': {
+    horizon: 0xc8d4db,
+    zenith: 0x3b6f8f,
+    sunColor: 0xfff1dc,
+    sunIntensity: 2.55,
+    fillColor: 0xa4c3d8,
+    fillIntensity: 0.3,
+    skyColor: 0xdbe9f2,
+    groundColor: 0x76818a,
+    skyIntensity: 1.05,
+    waterDeep: 0x123847,
+    waterShallow: 0x446b73,
+    roughness: 0.62,
+    metalness: 0.28,
+    fogNear: 44,
+    fogFar: 152,
+  },
+};
+const terrainTextures = new Map();
+const puddleGeometry = new THREE.CircleGeometry(1, 24);
+puddleGeometry.rotateX(-Math.PI / 2);
+const puddleMaterial = new THREE.MeshStandardMaterial({
+  color: 0x223039,
+  roughness: 0.06,
+  metalness: 0.35,
+  transparent: true,
+  opacity: 0.82,
+  polygonOffset: true,
+  polygonOffsetFactor: -2,
+});
+let concretePadMaterial;
+let steelDeckSurfaceMaterial;
+
+function getTerrainTexture(kind = 'concrete') {
+  if (terrainTextures.has(kind)) return terrainTextures.get(kind);
+  if (kind === 'concrete') {
+    const tex = concreteTexture();
+    terrainTextures.set(kind, tex);
+    return tex;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1024;
+  const ctx = canvas.getContext('2d');
+  const rng = randomSource(kind === 'wet-asphalt' ? 2180 : kind === 'gravel' ? 4091 : 5820);
+
+  if (kind === 'wet-asphalt') {
+    ctx.fillStyle = '#383d42';
+    ctx.fillRect(0, 0, 1024, 1024);
+    for (let i = 0; i < 240; i++) {
+      const x = rng() * 1024;
+      const y = rng() * 1024;
+      const size = 24 + rng() * 165;
+      const gradient = ctx.createRadialGradient(x, y, 2, x, y, size);
+      gradient.addColorStop(0, rng() > 0.45 ? 'rgba(20,24,28,0.22)' : 'rgba(84,92,99,0.12)');
+      gradient.addColorStop(1, 'rgba(56,61,66,0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - size, y - size, size * 2, size * 2);
+    }
+    const pixels = ctx.getImageData(0, 0, 1024, 1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const grain = (rng() - 0.5) * 20;
+      pixels.data[i] += grain;
+      pixels.data[i + 1] += grain;
+      pixels.data[i + 2] += grain;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  } else if (kind === 'gravel') {
+    ctx.fillStyle = '#99876c';
+    ctx.fillRect(0, 0, 1024, 1024);
+    for (let i = 0; i < 280; i++) {
+      const x = rng() * 1024;
+      const y = rng() * 1024;
+      const size = 14 + rng() * 130;
+      const gradient = ctx.createRadialGradient(x, y, 1, x, y, size);
+      gradient.addColorStop(0, rng() > 0.5 ? 'rgba(110,94,70,0.16)' : 'rgba(216,197,166,0.16)');
+      gradient.addColorStop(1, 'rgba(153,135,108,0)');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x - size, y - size, size * 2, size * 2);
+    }
+    const pixels = ctx.getImageData(0, 0, 1024, 1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const pebble = (rng() - 0.5) * 32;
+      pixels.data[i] += pebble;
+      pixels.data[i + 1] += pebble * 0.92;
+      pixels.data[i + 2] += pebble * 0.8;
+    }
+    ctx.putImageData(pixels, 0, 0);
+  } else {
+    ctx.fillStyle = '#4c5760';
+    ctx.fillRect(0, 0, 1024, 1024);
+    const pixels = ctx.getImageData(0, 0, 1024, 1024);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const grain = (rng() - 0.5) * 14;
+      pixels.data[i] += grain;
+      pixels.data[i + 1] += grain;
+      pixels.data[i + 2] += grain;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(27,34,40,0.45)';
+    for (let i = 0; i < 1024; i += 128) {
+      ctx.beginPath();
+      ctx.moveTo(0, i + 0.5);
+      ctx.lineTo(1024, i + 0.5);
+      ctx.moveTo(i + 0.5, 0);
+      ctx.lineTo(i + 0.5, 1024);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(130,145,156,0.22)';
+    for (let y = 16; y < 1024; y += 32) {
+      for (let x = 16; x < 1024; x += 32) {
+        ctx.fillRect(x, y, 6, 2);
+      }
+    }
+  }
+
+  const texture = paintTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(kind === 'steel-deck' ? 4.2 : 3.6, kind === 'steel-deck' ? 4.4 : 3.8);
+  terrainTextures.set(kind, texture);
+  return texture;
 }
 
 function concreteTexture() {
@@ -248,12 +424,16 @@ function makeSky() {
   mesh.frustumCulled = false;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
+  mesh.userData.horizon = horizon;
+  mesh.userData.zenith = zenith;
   return mesh;
 }
 
 function makeWater() {
   const time = uniform(0);
   const horizon = uniform(new THREE.Color(HORIZON));
+  const deep = uniform(new THREE.Color(0x153d4a));
+  const shallow = uniform(new THREE.Color(0x4d7375));
 
   const material = new THREE.MeshBasicNodeMaterial({ fog: false });
   material.colorNode = Fn(() => {
@@ -262,7 +442,7 @@ function makeWater() {
     const ripples = sin(p.y.mul(5.0).add(p.x.mul(0.45)).add(swell.mul(5.0)).sub(time.mul(1.1)));
     const shine = smoothstep(0.43, 0.97, ripples).mul(smoothstep(0.35, 0.88, swell));
     const distanceToEye = length(positionWorld.sub(cameraPosition));
-    const water = mix(vec3(0.083, 0.24, 0.29), vec3(0.3, 0.45, 0.46), swell.mul(0.5)).toVar();
+    const water = mix(deep, shallow, swell.mul(0.5)).toVar();
     water.addAssign(vec3(0.24, 0.2, 0.14).mul(shine).mul(float(1.0).sub(smoothstep(37.0, 100.0, distanceToEye))));
     return mix(water, horizon, smoothstep(38.0, 155.0, distanceToEye));
   })();
@@ -272,6 +452,45 @@ function makeWater() {
   mesh.position.set(-40, -0.85, 35);
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
+  mesh.userData.timeUniform = time;
+  mesh.userData.horizon = horizon;
+  mesh.userData.deep = deep;
+  mesh.userData.shallow = shallow;
+  return mesh;
+}
+
+function makeRain(mobile) {
+  const time = uniform(0);
+  const count = mobile ? 90 : 160;
+  const material = new THREE.MeshBasicNodeMaterial({
+    color: 0xc9dce8,
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false,
+    fog: false,
+  });
+  material.positionNode = Fn(() => {
+    const idx = float(instanceIndex);
+    const phase = fract(idx.mul(0.6180339887));
+    const speed = float(14.5).add(fract(idx.mul(0.371)).mul(4.5));
+    const yDrop = float(15.0).sub(mod(time.mul(speed).add(phase.mul(16.0)), 16.0));
+    return positionLocal.add(vec3(0.0, yDrop, 0.0));
+  })();
+
+  const drop = new THREE.BoxGeometry(0.022, 0.68, 0.022);
+  const mesh = new THREE.InstancedMesh(drop, material, count);
+  const rng = randomSource(9181);
+  for (let i = 0; i < count; i++) {
+    matrices.position.set(-19 + rng() * 38, 0, -14 + rng() * 42);
+    matrices.scale.set(1, 1, 1);
+    matrices.rotation.set(0.08, 0, -0.05);
+    matrices.updateMatrix();
+    mesh.setMatrixAt(i, matrices.matrix);
+  }
+  mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.visible = false;
   mesh.userData.timeUniform = time;
   return mesh;
 }
@@ -371,8 +590,110 @@ function rack(batch, { x, z, w, d, h, y = 0 }) {
   }
 }
 
+function addElevation(batch, group, zone) {
+  if (!steelDeckSurfaceMaterial) {
+    steelDeckSurfaceMaterial = new THREE.MeshStandardMaterial({
+      map: getTerrainTexture('steel-deck'),
+      roughness: 0.56,
+      metalness: 0.34,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+    });
+  }
+  const width = zone.maxX - zone.minX;
+  const depth = zone.maxZ - zone.minZ;
+  const cx = (zone.minX + zone.maxX) / 2;
+  const cz = (zone.minZ + zone.maxZ) / 2;
+
+  if (zone.type === 'platform') {
+    batch.add(cx, zone.y / 2, cz, width, zone.y, depth, DARK_STEEL);
+    const top = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), steelDeckSurfaceMaterial);
+    top.rotation.x = -Math.PI / 2;
+    top.position.set(cx, zone.y + 0.004, cz);
+    top.receiveShadow = true;
+    top.matrixAutoUpdate = false;
+    top.updateMatrix();
+    group.add(top);
+    for (const side of [-1, 1]) {
+      batch.add(cx + side * (width / 2 - 0.18), zone.y + 0.008, cz, 0.14, 0.014, depth, AMBER, { shadow: false });
+    }
+    return;
+  }
+
+  const profile = new THREE.Shape();
+  profile.moveTo(zone.minZ, 0);
+  profile.lineTo(zone.maxZ, 0);
+  profile.lineTo(zone.maxZ, zone.endY);
+  profile.lineTo(zone.minZ, zone.startY);
+  profile.closePath();
+
+  const rampGeometry = new THREE.ExtrudeGeometry(profile, { depth: width, bevelEnabled: false });
+  rampGeometry.rotateY(-Math.PI / 2);
+  const rampMesh = new THREE.Mesh(rampGeometry, steelDeckSurfaceMaterial);
+  rampMesh.position.set(cx + width / 2, 0, 0);
+  rampMesh.castShadow = true;
+  rampMesh.receiveShadow = true;
+  rampMesh.matrixAutoUpdate = false;
+  rampMesh.updateMatrix();
+  group.add(rampMesh);
+
+  const length = Math.hypot(depth, zone.endY - zone.startY);
+  const slopePitch = Math.atan2(zone.endY - zone.startY, depth);
+  scratchQuat.setFromAxisAngle(xAxis, -slopePitch);
+  for (const side of [-1, 1]) {
+    batch.add(
+      cx + side * (width / 2 - 0.24),
+      (zone.startY + zone.endY) / 2 + 0.01,
+      cz,
+      0.16,
+      0.016,
+      length,
+      AMBER,
+      { shadow: false, rotation: scratchQuat },
+    );
+  }
+}
+
 function buildStage(stage) {
+  const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  group.updateMatrix();
   const batch = new Batch();
+
+  for (const patch of stage.patches ?? []) {
+    if (patch.shape === 'ellipse') {
+      const puddle = new THREE.Mesh(puddleGeometry, puddleMaterial);
+      puddle.position.set(patch.x, 0.015, patch.z);
+      puddle.scale.set(patch.rx, 1, patch.rz);
+      puddle.receiveShadow = true;
+      puddle.matrixAutoUpdate = false;
+      puddle.updateMatrix();
+      group.add(puddle);
+    } else {
+      if (!concretePadMaterial) {
+        concretePadMaterial = new THREE.MeshStandardMaterial({
+          map: getTerrainTexture('concrete'),
+          roughness: 0.94,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+        });
+      }
+      const pad = new THREE.Mesh(new THREE.PlaneGeometry(patch.w, patch.d), concretePadMaterial);
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set(patch.x, 0.014, patch.z);
+      pad.receiveShadow = true;
+      pad.matrixAutoUpdate = false;
+      pad.updateMatrix();
+      group.add(pad);
+      batch.add(patch.x, 0.017, patch.z + patch.d / 2, patch.w, 0.012, 0.11, AMBER, { shadow: false });
+      batch.add(patch.x, 0.017, patch.z - patch.d / 2, patch.w, 0.012, 0.11, AMBER, { shadow: false });
+    }
+  }
+
+  for (const zone of stage.elevations ?? []) {
+    addElevation(batch, group, zone);
+  }
+
   stage.obstacles.forEach((obstacle, i) => {
     const { type, x, z, w, d, h, y = 0 } = obstacle;
     if (type === 'rack') {
@@ -387,7 +708,8 @@ function buildStage(stage) {
       }
     }
   });
-  return batch.build();
+  group.add(batch.build());
+  return group;
 }
 
 function lamp(batch, x, z, h, direction = 1) {
@@ -500,13 +822,15 @@ function buildDock(mobile) {
   group.matrixAutoUpdate = false;
   group.updateMatrix();
   const batch = new Batch();
-  const slab = new THREE.Mesh(new THREE.PlaneGeometry(54, 66), new THREE.MeshStandardMaterial({ map: concreteTexture(), roughness: 0.94 }));
+  const slabMaterial = new THREE.MeshStandardMaterial({ map: getTerrainTexture('concrete'), roughness: 0.94 });
+  const slab = new THREE.Mesh(new THREE.PlaneGeometry(54, 66), slabMaterial);
   slab.rotation.x = -Math.PI / 2;
   slab.position.set(6, 0, 6);
   slab.receiveShadow = true;
   slab.matrixAutoUpdate = false;
   slab.updateMatrix();
   group.add(slab);
+  group.userData.slabMaterial = slabMaterial;
   batch.add(6, -0.45, 6, 54, 0.88, 66, 0x646762, { shadow: false });
   batch.add(-20.87, 0.035, 6, 0.34, 0.09, 65.8, 0xbbb49c, { shadow: false });
   batch.add(6, 0.035, 38.8, 53.9, 0.09, 0.35, 0xbbb49c, { shadow: false });
@@ -571,7 +895,7 @@ function buildDock(mobile) {
   return group;
 }
 
-export function createYard(scene, initialStage, { mobile = false } = {}) {
+export function createYard(scene, initialStage, { mobile = false, reducedMotion = false } = {}) {
   scene.fog = new THREE.Fog(HORIZON, 43, 150);
   const sun = new THREE.DirectionalLight(0xffe9ce, 2.50);
   sun.position.set(27, 24, -13);
@@ -587,27 +911,62 @@ export function createYard(scene, initialStage, { mobile = false } = {}) {
   const fill = new THREE.DirectionalLight(0xaacedd, 0.26);
   fill.position.set(-11, 8, 19);
   const skyLight = new THREE.HemisphereLight(0xe0eef3, 0x99a1a1, 1.02);
+  const sky = makeSky();
   const water = makeWater();
-  scene.add(sun, sun.target, fill, skyLight, makeSky(), water, buildDock(mobile));
+  const dock = buildDock(mobile);
+  const rain = makeRain(mobile);
+  const slabMaterial = dock.userData.slabMaterial;
+  scene.add(sun, sun.target, fill, skyLight, sky, water, dock, rain);
 
   const stageGroups = new Map();
   let activeStage;
   let stageGroup;
   let previousX;
+  let previousY;
   let previousZ;
   let previousYaw;
+  let previousPitch;
   let previousHeight;
   let previousLoad;
   let previousSteer = 0;
   let steerSettlesAt = 0;
 
+  function applyTerrainTheme(terrainId) {
+    const theme = TERRAIN_THEMES[terrainId] ?? TERRAIN_THEMES.concrete;
+    slabMaterial.map = getTerrainTexture(terrainId);
+    slabMaterial.roughness = theme.roughness;
+    slabMaterial.metalness = theme.metalness;
+    slabMaterial.needsUpdate = true;
+
+    scene.fog.color.setHex(theme.horizon);
+    scene.fog.near = theme.fogNear;
+    scene.fog.far = theme.fogFar;
+    sky.userData.horizon.value.setHex(theme.horizon);
+    sky.userData.zenith.value.setHex(theme.zenith);
+    water.userData.horizon.value.setHex(theme.horizon);
+    water.userData.deep.value.setHex(theme.waterDeep);
+    water.userData.shallow.value.setHex(theme.waterShallow);
+
+    sun.color.setHex(theme.sunColor);
+    sun.intensity = theme.sunIntensity;
+    fill.color.setHex(theme.fillColor);
+    fill.intensity = theme.fillIntensity;
+    skyLight.color.setHex(theme.skyColor);
+    skyLight.groundColor.setHex(theme.groundColor);
+    skyLight.intensity = theme.skyIntensity;
+    rain.visible = terrainId === 'wet-asphalt' && !reducedMotion;
+  }
+
   function setStage(stage) {
     sun.shadow.needsUpdate = true;
+    applyTerrainTheme(stage.terrain ?? 'concrete');
     if (activeStage === stage) return;
     if (stageGroup) {
       scene.remove(stageGroup);
       if (!stageGroups.has(activeStage)) {
-        for (const mesh of stageGroup.children) mesh.dispose();
+        stageGroup.traverse((object) => {
+          if (object.isInstancedMesh) object.dispose();
+        });
       }
     }
     activeStage = stage;
@@ -616,17 +975,20 @@ export function createYard(scene, initialStage, { mobile = false } = {}) {
     scene.add(stageGroup);
   }
 
-  function updateShadows({ x, z, yaw, liftHeight, steer }, carried) {
+  function updateShadows({ x, y = 0, z, yaw, pitch = 0, liftHeight, steer }, carried) {
     const load = carried?.id;
     const now = performance.now();
     if (previousSteer !== steer) steerSettlesAt = now + 460;
-    if (previousX !== x || previousZ !== z || previousYaw !== yaw || previousHeight !== liftHeight ||
+    if (previousX !== x || previousY !== y || previousZ !== z || previousYaw !== yaw ||
+        previousPitch !== pitch || previousHeight !== liftHeight ||
         previousLoad !== load || now < steerSettlesAt || !sun.shadow.map) {
       sun.shadow.needsUpdate = true;
     }
     previousX = x;
+    previousY = y;
     previousZ = z;
     previousYaw = yaw;
+    previousPitch = pitch;
     previousHeight = liftHeight;
     previousLoad = load;
     previousSteer = steer;
@@ -636,8 +998,15 @@ export function createYard(scene, initialStage, { mobile = false } = {}) {
   return {
     setStage,
     updateShadows,
+    setRainEnabled(enabled) {
+      rain.visible = Boolean(enabled) && activeStage?.terrain === 'wet-asphalt';
+    },
+    get rainMesh() {
+      return rain;
+    },
     update(elapsed) {
       water.userData.timeUniform.value = elapsed;
+      if (rain.visible) rain.userData.timeUniform.value = elapsed;
     },
   };
 }
