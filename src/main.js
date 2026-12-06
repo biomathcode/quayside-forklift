@@ -1,6 +1,7 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createForklift } from './forklift.js';
-import { createSimulation, MAX_LIFT, MIN_LIFT } from './simulation.js';
+import { createSimulation, MAX_LIFT } from './simulation.js';
 import { CARGO, STAGES } from './stages.js';
 import { createTelemetry } from './telemetry.js';
 import { clockText, drawMap, icon, setupInterface, showDialog, updateManifest } from './ui.js';
@@ -50,7 +51,40 @@ const cameraPosition = new THREE.Vector3();
 const lookPosition = new THREE.Vector3();
 const lookTarget = new THREE.Vector3();
 const screenPoint = new THREE.Vector3();
-const bracket = new THREE.PlaneGeometry(1, 1);
+const labelPose = { x: 0, y: 0, z: 0 };
+const activeTouchNames = new Set();
+const inputState = { drive: 0, turn: 0, lift: 0 };
+const cargoById = new Map();
+const inFlightSubmitTimes = [];
+const MAX_IN_FLIGHT_FRAMES = 2;
+const MAX_IN_FLIGHT_AGE_MS = 50;
+
+const markerWidth = CARGO.width + 0.36;
+const markerDepth = CARGO.depth + 0.32;
+const markerFillGeometry = new THREE.PlaneGeometry(markerWidth, markerDepth);
+markerFillGeometry.rotateX(-Math.PI / 2);
+
+function createMarkerCornersGeometry(width, depth) {
+  const parts = [];
+  for (const x of [-1, 1]) {
+    for (const z of [-1, 1]) {
+      const horiz = new THREE.PlaneGeometry(0.46, 0.07);
+      horiz.rotateX(-Math.PI / 2);
+      horiz.translate(x * (width / 2 - 0.23), 0.011, z * depth / 2);
+      parts.push(horiz);
+
+      const vert = new THREE.PlaneGeometry(0.07, 0.49);
+      vert.rotateX(-Math.PI / 2);
+      vert.translate(x * width / 2, 0.011, z * (depth / 2 - 0.24));
+      parts.push(vert);
+    }
+  }
+  const merged = mergeGeometries(parts, false);
+  for (const part of parts) part.dispose();
+  return merged;
+}
+
+const markerCornersGeometry = createMarkerCornersGeometry(markerWidth, markerDepth);
 const targetPaint = new THREE.MeshBasicMaterial({
   color: 0x92e3c5, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false,
 });
@@ -61,6 +95,21 @@ const pickupPaint = targetPaint.clone();
 pickupPaint.color.setHex(0xffc05a);
 const pickupFill = targetFill.clone();
 pickupFill.color.copy(pickupPaint.color);
+
+let lastClock = '';
+let lastSpeed = '';
+let lastHeight = '';
+let lastHeightPct = '';
+let lastAction = '';
+let lastCanHandle = null;
+let lastGuideKind = '';
+let lastGuideTitle = '';
+let lastGuideCopy = '';
+let lastMapKey = '';
+let lastLabelHidden = true;
+let lastLabelTransform = '';
+let lastLabelKind = '';
+let lastLabelName = '';
 
 updateManifest(ui, simulation, stageIndex, completed);
 drawMap(ui['yard-map'], simulation);
@@ -85,24 +134,13 @@ function saveCompleted() {
 
 function makeMarker(paint, fill) {
   const marker = new THREE.Group();
-  const width = CARGO.width + 0.36;
-  const depth = CARGO.depth + 0.32;
-
-  function segment(x, z, w, d, material) {
-    const strip = new THREE.Mesh(bracket, material);
-    strip.rotation.x = -Math.PI / 2;
-    strip.position.set(x, material === paint ? 0.011 : 0, z);
-    strip.scale.set(w, d, 1);
-    marker.add(strip);
-  }
-
-  segment(0, 0, width, depth, fill);
-  for (const x of [-1, 1]) {
-    for (const z of [-1, 1]) {
-      segment(x * (width / 2 - 0.23), z * depth / 2, 0.46, 0.07, paint);
-      segment(x * width / 2, z * (depth / 2 - 0.24), 0.07, 0.49, paint);
-    }
-  }
+  const fillMesh = new THREE.Mesh(markerFillGeometry, fill);
+  fillMesh.matrixAutoUpdate = false;
+  fillMesh.updateMatrix();
+  const cornersMesh = new THREE.Mesh(markerCornersGeometry, paint);
+  cornersMesh.matrixAutoUpdate = false;
+  cornersMesh.updateMatrix();
+  marker.add(fillMesh, cornersMesh);
   return marker;
 }
 
@@ -112,6 +150,11 @@ function rebuildCargo() {
       if (object.isInstancedMesh) object.dispose();
     });
     scene.remove(cargoGroup);
+  }
+
+  cargoById.clear();
+  for (const item of simulation.cargo) {
+    cargoById.set(item.id, item);
   }
 
   cargoGroup = new THREE.Group();
@@ -130,11 +173,12 @@ function rebuildCargo() {
 
 async function boot() {
   try {
-    renderer = new THREE.WebGLRenderer({
+    renderer = new THREE.WebGPURenderer({
       canvas: ui['game-canvas'],
       antialias: true,
       powerPreference: 'high-performance',
     });
+    await renderer.init();
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, touchQuery.matches ? 1.35 : 1.75));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping;
@@ -148,11 +192,19 @@ async function boot() {
     yard = createYard(scene, simulation.stage, { mobile: touchQuery.matches });
     scene.add(forklift.group);
     rebuildCargo();
+    await renderer.compileAsync(scene, camera);
+
     new ResizeObserver(resize).observe(ui.viewport);
     ui['game-canvas'].addEventListener('webglcontextlost', (event) => {
       event.preventDefault();
       showLoadError('The graphics context was lost. Reload the game to return to the yard.');
     });
+    renderer.backend.device?.lost?.then((info) => {
+      if (info.reason !== 'destroyed') {
+        showLoadError('The WebGPU device was lost. Reload the game to return to the yard.');
+      }
+    });
+
     ready = true;
     updateHUD(performance.now());
     updateGraphics(0, performance.now());
@@ -160,7 +212,7 @@ async function boot() {
     requestAnimationFrame(frame);
   } catch (error) {
     console.error(error);
-    showLoadError('The yard couldn’t start. Reload the game in a browser with WebGL 2 enabled.');
+    showLoadError('The yard couldn’t start. Reload the game in a browser with WebGPU or WebGL 2 enabled.');
   }
 }
 
@@ -183,6 +235,7 @@ function resize() {
   camera.updateProjectionMatrix();
   if (ready) {
     cameraSnap = true;
+    lastMapKey = '';
     drawMap(ui['yard-map'], simulation);
     updateGraphics(0, performance.now());
   }
@@ -224,19 +277,28 @@ function updateGraphics(dt, now) {
   forklift.group.rotation.y = player.yaw;
   forklift.update(player, dt);
 
-  let labelPose = null;
+  let hasLabelPose = false;
   for (let index = 0; index < cargo.length; index += 1) {
     const item = cargo[index];
     cargoMeshes[index].position.set(item.x, item.y, item.z);
     cargoMeshes[index].rotation.y = item.yaw;
-    const targetAvailable = !item.target.support || cargo.some((support) => support.id === item.target.support && support.delivered);
+    const support = item.target.support ? cargoById.get(item.target.support) : null;
+    const targetAvailable = !support || support.delivered;
     targetMeshes[index].visible = !item.delivered && targetAvailable;
     if (item === activeCargo) {
-      if (!carried) labelPose = { x: item.x, y: item.y + CARGO.height + 0.48, z: item.z };
-      else if (targetAvailable) labelPose = { ...item.target, y: item.target.y + 0.63 };
-      else {
-        const support = cargo.find((candidate) => candidate.id === item.target.support);
-        labelPose = { ...support.target, y: support.target.y + 0.63 };
+      hasLabelPose = true;
+      if (!carried) {
+        labelPose.x = item.x;
+        labelPose.y = item.y + CARGO.height + 0.48;
+        labelPose.z = item.z;
+      } else if (targetAvailable) {
+        labelPose.x = item.target.x;
+        labelPose.y = item.target.y + 0.63;
+        labelPose.z = item.target.z;
+      } else {
+        labelPose.x = support.target.x;
+        labelPose.y = support.target.y + 0.63;
+        labelPose.z = support.target.z;
       }
     }
   }
@@ -248,51 +310,111 @@ function updateGraphics(dt, now) {
 
   moveCamera(dt, cameraSnap);
   cameraSnap = false;
-  projectWorldLabel(labelPose);
+  projectWorldLabel(hasLabelPose ? labelPose : null);
   if (!reducedMotion.matches) yard.update(now / 1000);
   yard.updateShadows?.(player, carried);
   renderer.render(scene, camera);
+
+  const queue = renderer.backend.device?.queue;
+  if (queue) {
+    inFlightSubmitTimes.push(now);
+    queue.onSubmittedWorkDone().then(() => {
+      inFlightSubmitTimes.shift();
+    }).catch(() => {
+      inFlightSubmitTimes.length = 0;
+    });
+  }
 }
 
 function projectWorldLabel(pose) {
   const label = ui['world-label'];
   const item = simulation.activeCargo;
   if (!pose || !item || showing || !ready) {
-    label.hidden = true;
+    if (!lastLabelHidden) {
+      label.hidden = true;
+      lastLabelHidden = true;
+    }
     return;
   }
   const { clientWidth: width, clientHeight: height } = ui.viewport;
   screenPoint.set(pose.x, pose.y, pose.z).project(camera);
-  const x = (screenPoint.x + 1) * 0.5 * width;
-  const y = (1 - screenPoint.y) * 0.5 * height;
-  label.hidden = screenPoint.z < -1 || screenPoint.z > 1 || x < 35 || x > width - 35 || y < 55 || y > height - 65;
-  if (label.hidden) return;
-  label.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
-  label.dataset.kind = simulation.carried ? 'drop' : 'pickup';
-  const target = item.target;
-  const name = simulation.carried ? `BAY ${target.id}` : item.id;
-  if (label.lastElementChild.textContent !== name) label.lastElementChild.textContent = name;
+  const x = Math.round((screenPoint.x + 1) * 0.5 * width * 2) / 2;
+  const y = Math.round((1 - screenPoint.y) * 0.5 * height * 2) / 2;
+  const hidden = screenPoint.z < -1 || screenPoint.z > 1 || x < 35 || x > width - 35 || y < 55 || y > height - 65;
+  if (hidden !== lastLabelHidden) {
+    label.hidden = hidden;
+    lastLabelHidden = hidden;
+  }
+  if (hidden) return;
+  const transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
+  if (transform !== lastLabelTransform) {
+    label.style.transform = transform;
+    lastLabelTransform = transform;
+  }
+  const kind = simulation.carried ? 'drop' : 'pickup';
+  if (kind !== lastLabelKind) {
+    label.dataset.kind = kind;
+    lastLabelKind = kind;
+  }
+  const name = simulation.carried ? `BAY ${item.target.id}` : item.id;
+  if (name !== lastLabelName) {
+    label.lastElementChild.textContent = name;
+    lastLabelName = name;
+  }
 }
 
 function updateHUD(now) {
   const { player, activeCargo, carried, blocked, liftBlocked, feedback, alignment } = simulation;
-  ui.clock.textContent = clockText(simulation.elapsed);
-  ui.speed.firstChild.nodeValue = `${(Math.abs(player.speed) * 3.6).toFixed(1)} `;
-  ui.height.firstChild.nodeValue = `${player.liftHeight.toFixed(2)} `;
-  ui['height-fill'].style.height = `${(player.liftHeight / MAX_LIFT) * 100}%`;
-  drawMap(ui['yard-map'], simulation);
+  const clock = clockText(simulation.elapsed);
+  if (clock !== lastClock) {
+    ui.clock.textContent = clock;
+    lastClock = clock;
+  }
+  const speed = `${(Math.abs(player.speed) * 3.6).toFixed(1)} `;
+  if (speed !== lastSpeed) {
+    ui.speed.firstChild.nodeValue = speed;
+    lastSpeed = speed;
+  }
+  const height = `${player.liftHeight.toFixed(2)} `;
+  if (height !== lastHeight) {
+    ui.height.firstChild.nodeValue = height;
+    lastHeight = height;
+  }
+  const heightPct = `${(player.liftHeight / MAX_LIFT) * 100}%`;
+  if (heightPct !== lastHeightPct) {
+    ui['height-fill'].style.height = heightPct;
+    lastHeightPct = heightPct;
+  }
+  const mapKey = `${simulation.stage.id}:${player.x.toFixed(2)}:${player.z.toFixed(2)}:${player.yaw.toFixed(3)}:${simulation.delivered}:${carried?.id ?? ''}`;
+  if (mapKey !== lastMapKey) {
+    drawMap(ui['yard-map'], simulation);
+    lastMapKey = mapKey;
+  }
 
   const action = carried ? 'Place' : 'Grab';
   const canHandle = Boolean(alignment?.ready && Math.abs(player.speed) <= 1.15);
-  ui['touch-action-label'].textContent = action.toUpperCase();
-  ui['touch-action'].classList.toggle('ready', canHandle);
-  ui['action-prompt'].hidden = !canHandle;
+  if (action !== lastAction) {
+    ui['touch-action-label'].textContent = action.toUpperCase();
+  }
+  if (canHandle !== lastCanHandle) {
+    ui['touch-action'].classList.toggle('ready', canHandle);
+    ui['action-prompt'].hidden = !canHandle;
+    lastCanHandle = canHandle;
+  }
   if (canHandle && !hadReadyAction && now >= lastFeedbackUntil) {
     ui['announcement'].textContent = `Ready to ${action.toLowerCase()}.`;
   }
-  if (canHandle && (!hadReadyAction || ui['action-prompt'].lastChild?.textContent !== action)) {
-    ui['action-prompt'].innerHTML = `<kbd>Space</kbd><span>${action}</span>`;
+  if (canHandle && (!hadReadyAction || action !== lastAction)) {
+    const prompt = ui['action-prompt'];
+    if (!prompt.firstElementChild) {
+      const kbd = document.createElement('kbd');
+      kbd.textContent = 'Space';
+      const span = document.createElement('span');
+      prompt.replaceChildren(kbd, span);
+    }
+    prompt.lastElementChild.textContent = action;
   }
+  lastAction = action;
   hadReadyAction = canHandle;
 
   let title = 'All loads placed';
@@ -301,10 +423,10 @@ function updateHUD(now) {
   if (activeCargo) {
     kind = carried ? 'drop' : 'pickup';
     title = carried ? `Deliver to bay ${activeCargo.target.id}` : `Pick up ${activeCargo.id}`;
-    const height = (carried ? activeCargo.target.y : activeCargo.y) + CARGO.pickupHeight;
+    const targetHeight = (carried ? activeCargo.target.y : activeCargo.y) + CARGO.pickupHeight;
     copy = carried
-      ? `Line up with the bay and set the forks to ${height.toFixed(2)} m.`
-      : `Approach the fork pockets at ${height.toFixed(2)} m.`;
+      ? `Line up with the bay and set the forks to ${targetHeight.toFixed(2)} m.`
+      : `Approach the fork pockets at ${targetHeight.toFixed(2)} m.`;
 
     if (alignment?.cargo === activeCargo && alignment.distance <= 2.35) {
       if (canHandle) copy = touchQuery.matches ? `Tap ${action} when stopped.` : `Press Space to ${action.toLowerCase()}.`;
@@ -318,9 +440,23 @@ function updateHUD(now) {
       if (feedback.kind === 'success') kind = 'success';
     }
   }
-  ui.guidance.dataset.kind = kind;
-  ui['guide-title'].textContent = title;
-  ui['guide-copy'].textContent = copy;
+  if (kind !== lastGuideKind) {
+    ui.guidance.dataset.kind = kind;
+    lastGuideKind = kind;
+  }
+  if (title !== lastGuideTitle) {
+    ui['guide-title'].textContent = title;
+    lastGuideTitle = title;
+  }
+  if (copy !== lastGuideCopy) {
+    ui['guide-copy'].textContent = copy;
+    lastGuideCopy = copy;
+  }
+}
+
+function shouldPaceGpuFrame(now) {
+  return inFlightSubmitTimes.length >= MAX_IN_FLIGHT_FRAMES
+    && (now - inFlightSubmitTimes[0]) >= MAX_IN_FLIGHT_AGE_MS;
 }
 
 function frame(now) {
@@ -340,24 +476,25 @@ function frame(now) {
       updateHUD(now);
       lastHUD = now;
     }
-    if (!showing || cameraSnap || live) updateGraphics(live ? dt : 0, now);
+    if ((!showing || cameraSnap || live) && !shouldPaceGpuFrame(now)) {
+      updateGraphics(live ? dt : 0, now);
+    }
   }
 
   requestAnimationFrame(frame);
 }
 
 function readInput() {
-  const names = new Set();
+  activeTouchNames.clear();
   for (const touch of touches.values()) {
-    names.add(touch.name);
-    if (touch.steer) names.add(touch.steer);
+    activeTouchNames.add(touch.name);
+    if (touch.steer) activeTouchNames.add(touch.steer);
   }
-  const pressed = (name) => names.has(name) || controls[name].some((key) => keys.has(key));
-  return {
-    drive: Number(pressed('forward')) - Number(pressed('reverse')),
-    turn: Number(pressed('left')) - Number(pressed('right')),
-    lift: Number(pressed('raise')) - Number(pressed('lower')),
-  };
+  const pressed = (name) => activeTouchNames.has(name) || controls[name].some((key) => keys.has(key));
+  inputState.drive = Number(pressed('forward')) - Number(pressed('reverse'));
+  inputState.turn = Number(pressed('left')) - Number(pressed('right'));
+  inputState.lift = Number(pressed('raise')) - Number(pressed('lower'));
+  return inputState;
 }
 
 function interact() {

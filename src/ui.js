@@ -32,6 +32,12 @@ export function icon(name, size = 19) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 }
 
+function createIconNode(name, size = 19) {
+  const template = document.createElement('template');
+  template.innerHTML = icon(name, size);
+  return template.content.firstElementChild;
+}
+
 const key = (name) => `<kbd>${name}</kbd>`;
 const touch = (name, label, symbol) => `<button type="button" class="touch-key touch-${name}" data-hold="${name}" aria-label="${label}">${icon(symbol, 24)}</button>`;
 const stageNumber = (index) => String(index + 1).padStart(2, '0');
@@ -268,15 +274,46 @@ export function updateManifest(ui, simulation, stageIndex, completed) {
   ui['brief-name'].textContent = simulation.stage.subtitle;
   ui['brief-text'].textContent = simulation.stage.brief;
   ui['yard-map'].dataset.cargoCount = simulation.cargo.length;
-  ui['manifest-progress'].innerHTML = simulation.cargo.map((_, index) =>
-    `<i class="${index < simulation.delivered ? 'filled' : ''}"></i>`).join('');
-  ui.manifest.innerHTML = simulation.cargo.map((cargo) => `
-    <li class="${cargo === simulation.activeCargo ? 'current' : ''} ${cargo.delivered ? 'delivered' : ''}">
-      <span class="container-icon" style="--cargo-color: ${cargo.color}">${icon('crate', 18)}</span>
-      <span class="cargo-text"><strong>${cargo.id}</strong><small>${cargo.delivered ? 'Placed' : cargo === simulation.carried ? 'On forks' : 'Container'}</small></span>
-      <span class="cargo-bay">${cargo.delivered ? `${icon('check', 15)}` : `<small>BAY</small> ${cargo.target.id}`}</span>
-    </li>
-  `).join('');
+  ui['manifest-progress'].replaceChildren(
+    ...simulation.cargo.map((_, index) => {
+      const dot = document.createElement('i');
+      if (index < simulation.delivered) dot.className = 'filled';
+      return dot;
+    }),
+  );
+  ui.manifest.replaceChildren(
+    ...simulation.cargo.map((cargo) => {
+      const item = document.createElement('li');
+      if (cargo === simulation.activeCargo) item.classList.add('current');
+      if (cargo.delivered) item.classList.add('delivered');
+
+      const containerIcon = document.createElement('span');
+      containerIcon.className = 'container-icon';
+      containerIcon.style.setProperty('--cargo-color', cargo.color);
+      containerIcon.append(createIconNode('crate', 18));
+
+      const cargoText = document.createElement('span');
+      cargoText.className = 'cargo-text';
+      const idStrong = document.createElement('strong');
+      idStrong.textContent = cargo.id;
+      const statusSmall = document.createElement('small');
+      statusSmall.textContent = cargo.delivered ? 'Placed' : cargo === simulation.carried ? 'On forks' : 'Container';
+      cargoText.append(idStrong, statusSmall);
+
+      const cargoBay = document.createElement('span');
+      cargoBay.className = 'cargo-bay';
+      if (cargo.delivered) {
+        cargoBay.append(createIconNode('check', 15));
+      } else {
+        const bayLabel = document.createElement('small');
+        bayLabel.textContent = 'BAY';
+        cargoBay.append(bayLabel, document.createTextNode(` ${cargo.target.id}`));
+      }
+
+      item.append(containerIcon, cargoText, cargoBay);
+      return item;
+    }),
+  );
 }
 
 export function drawMap(canvas, simulation) {

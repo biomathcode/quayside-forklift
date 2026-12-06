@@ -1,4 +1,27 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  atan,
+  cameraPosition,
+  dot,
+  float,
+  floor,
+  Fn,
+  fract,
+  length,
+  max,
+  mix,
+  modelViewProjection,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { CARGO, STAGES } from './stages.js';
 
 const STEEL = 0x304d58;
@@ -15,8 +38,18 @@ const cone = new THREE.CylinderGeometry(0.11, 0.5, 1, 12);
 const standard = new THREE.MeshStandardMaterial({ roughness: 0.74, metalness: 0.06 });
 const matrices = new THREE.Object3D();
 const color = new THREE.Color();
+const trimColor = new THREE.Color();
+const lightColor = new THREE.Color();
+const roofColor = new THREE.Color();
+const mixBase = new THREE.Color(0xcdd0bc);
 const identity = new THREE.Quaternion();
+const scratchQuat = new THREE.Quaternion();
+const scratchSideQuat = new THREE.Quaternion();
+const scratchDir = new THREE.Vector3();
+const scratchCenter = new THREE.Vector3();
 const up = new THREE.Vector3(0, 1, 0);
+const xAxis = new THREE.Vector3(1, 0, 0);
+const zAxis = new THREE.Vector3(0, 0, 1);
 const signMaterials = new Map();
 const signGeometries = new Map();
 
@@ -37,20 +70,23 @@ class Batch {
   }
 
   beam(start, end, w, d, tint, shadow = true) {
-    const direction = new THREE.Vector3().subVectors(end, start);
-    const center = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
-    const height = direction.length();
-    const rotation = new THREE.Quaternion().setFromUnitVectors(up, direction.normalize());
-    this.add(center.x, center.y, center.z, w, height, d, tint, { shadow, rotation });
+    scratchDir.subVectors(end, start);
+    scratchCenter.addVectors(start, end).multiplyScalar(0.5);
+    const height = scratchDir.length();
+    scratchQuat.setFromUnitVectors(up, scratchDir.normalize());
+    this.add(scratchCenter.x, scratchCenter.y, scratchCenter.z, w, height, d, tint, { shadow, rotation: scratchQuat });
   }
 
   build() {
     const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    group.updateMatrix();
     for (const { shape, shadow, items } of this.groups.values()) {
       const mesh = new THREE.InstancedMesh(shape, standard, items.length);
       mesh.castShadow = shadow;
       mesh.receiveShadow = true;
       mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       items.forEach(({ matrix, tint }, index) => {
         mesh.setMatrixAt(index, matrix);
         mesh.setColorAt(index, color.set(tint));
@@ -157,103 +193,92 @@ function concreteTexture() {
   return texture;
 }
 
-const noise = `
-  float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-  }
-  float noise(vec2 p) {
-    vec2 base = floor(p), f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(base), hash(base + vec2(1., 0.)), f.x),
-      mix(hash(base + vec2(0., 1.)), hash(base + vec2(1., 1.)), f.x), f.y);
-  }
-`;
+const hash2 = Fn(([p]) => {
+  const q = fract(p.mul(vec2(123.34, 456.21))).toVar();
+  q.addAssign(dot(q, q.add(45.32)));
+  return fract(q.x.mul(q.y));
+});
+
+const valueNoise = Fn(([p]) => {
+  const base = floor(p).toVar();
+  const f = fract(p).toVar();
+  f.assign(f.mul(f).mul(float(3.0).sub(f.mul(2.0))));
+  return mix(
+    mix(hash2(base), hash2(base.add(vec2(1.0, 0.0))), f.x),
+    mix(hash2(base.add(vec2(0.0, 1.0))), hash2(base.add(vec2(1.0, 1.0))), f.x),
+    f.y,
+  );
+});
 
 function makeSky() {
-  const material = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false, depthTest: false,
-    uniforms: {
-      horizon: { value: new THREE.Color(HORIZON) },
-      zenith: { value: new THREE.Color(0x548da6) },
-      sunDirection: { value: new THREE.Vector3(0.52, 0.21, 0.83).normalize() },
-    },
-    vertexShader: `
-      varying vec3 vDirection;
-      void main() {
-        vDirection = position;
-        vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        gl_Position = clip.xyww;
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vDirection;
-      uniform vec3 horizon, zenith, sunDirection;
-      ${noise}
-      void main() {
-        vec3 dir = normalize(vDirection);
-        float height = max(dir.y, 0.0);
-        vec3 tint = mix(horizon, zenith, pow(smoothstep(0.0, 0.80, height), 0.54));
-        float sun = max(dot(dir, sunDirection), 0.0);
-        tint += vec3(0.21, 0.093, 0.032) * pow(sun, 12.0);
-        tint += vec3(0.8, 0.44, 0.13) * pow(sun, 93.0);
-        tint += vec3(2.2, 1.7, 1.03) * smoothstep(0.9996, 0.99983, sun);
-        vec2 uv = vec2(atan(dir.x, dir.z) * 8.0, dir.y * 40.0);
-        float clouds = noise(uv) * 0.59 + noise(uv * 2.61 + 9.0) * 0.28 + noise(uv * 5.21) * 0.13;
-        clouds = smoothstep(0.51, 0.73, clouds) * smoothstep(0.03, 0.18, dir.y) * (1.0 - smoothstep(0.5, 0.9, dir.y));
-        tint = mix(tint, vec3(0.91, 0.82, 0.71) + 0.11 * pow(sun, 3.0), clouds * 0.57);
-        gl_FragColor = vec4(tint, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  const horizon = uniform(new THREE.Color(HORIZON));
+  const zenith = uniform(new THREE.Color(0x548da6));
+  const sunDirection = uniform(new THREE.Vector3(0.52, 0.21, 0.83).normalize());
+
+  const material = new THREE.MeshBasicNodeMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    depthTest: false,
+    fog: false,
   });
+
+  material.vertexNode = Fn(() => vec4(modelViewProjection.xy, modelViewProjection.w, modelViewProjection.w))();
+
+  material.colorNode = Fn(() => {
+    const dir = normalize(positionLocal).toVar();
+    const height = max(dir.y, 0.0);
+    const tint = mix(horizon, zenith, pow(smoothstep(0.0, 0.80, height), 0.54)).toVar();
+    const sun = max(dot(dir, sunDirection), 0.0);
+    tint.addAssign(vec3(0.21, 0.093, 0.032).mul(pow(sun, 12.0)));
+    tint.addAssign(vec3(0.8, 0.44, 0.13).mul(pow(sun, 93.0)));
+    tint.addAssign(vec3(2.2, 1.7, 1.03).mul(smoothstep(0.9996, 0.99983, sun)));
+    const cloudUv = vec2(atan(dir.x, dir.z).mul(8.0), dir.y.mul(40.0)).toVar();
+    const clouds = valueNoise(cloudUv).mul(0.59)
+      .add(valueNoise(cloudUv.mul(2.61).add(9.0)).mul(0.28))
+      .add(valueNoise(cloudUv.mul(5.21)).mul(0.13));
+    const cloudMask = smoothstep(0.51, 0.73, clouds)
+      .mul(smoothstep(0.03, 0.18, dir.y))
+      .mul(float(1.0).sub(smoothstep(0.5, 0.9, dir.y)));
+    const cloudTint = vec3(0.91, 0.82, 0.71).add(float(0.11).mul(pow(sun, 3.0)));
+    return mix(tint, cloudTint, cloudMask.mul(0.57));
+  })();
+
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(130, 36, 24), material);
   mesh.renderOrder = -10;
   mesh.frustumCulled = false;
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
   return mesh;
 }
 
 function makeWater() {
-  const material = new THREE.ShaderMaterial({
-    uniforms: { time: { value: 0 }, horizon: { value: new THREE.Color(HORIZON) } },
-    vertexShader: `
-      varying vec3 vWorld;
-      void main() {
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        vWorld = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: `
-      varying vec3 vWorld;
-      uniform float time;
-      uniform vec3 horizon;
-      ${noise}
-      void main() {
-        vec2 p = vWorld.xz;
-        float swell = noise(p * vec2(0.3, 0.65) + vec2(time * 0.15, 0.0));
-        float ripples = sin(p.y * 5.0 + p.x * 0.45 + swell * 5.0 - time * 1.1);
-        float shine = smoothstep(0.43, 0.97, ripples) * smoothstep(0.35, 0.88, swell);
-        float distanceToEye = length(vWorld - cameraPosition);
-        vec3 water = mix(vec3(0.083, 0.24, 0.29), vec3(0.3, 0.45, 0.46), swell * 0.5);
-        water += vec3(0.24, 0.2, 0.14) * shine * (1.0 - smoothstep(37.0, 100.0, distanceToEye));
-        gl_FragColor = vec4(mix(water, horizon, smoothstep(38.0, 155.0, distanceToEye)), 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  });
+  const time = uniform(0);
+  const horizon = uniform(new THREE.Color(HORIZON));
+
+  const material = new THREE.MeshBasicNodeMaterial({ fog: false });
+  material.colorNode = Fn(() => {
+    const p = positionWorld.xz;
+    const swell = valueNoise(p.mul(vec2(0.3, 0.65)).add(vec2(time.mul(0.15), 0.0)));
+    const ripples = sin(p.y.mul(5.0).add(p.x.mul(0.45)).add(swell.mul(5.0)).sub(time.mul(1.1)));
+    const shine = smoothstep(0.43, 0.97, ripples).mul(smoothstep(0.35, 0.88, swell));
+    const distanceToEye = length(positionWorld.sub(cameraPosition));
+    const water = mix(vec3(0.083, 0.24, 0.29), vec3(0.3, 0.45, 0.46), swell.mul(0.5)).toVar();
+    water.addAssign(vec3(0.24, 0.2, 0.14).mul(shine).mul(float(1.0).sub(smoothstep(37.0, 100.0, distanceToEye))));
+    return mix(water, horizon, smoothstep(38.0, 155.0, distanceToEye));
+  })();
+
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(320, 320), material);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set(-40, -0.85, 35);
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.userData.timeUniform = time;
   return mesh;
 }
 
 function paint(batch, x, z, w, d, tint = CREAM, rotation = 0) {
-  const orientation = new THREE.Quaternion().setFromAxisAngle(up, rotation);
-  batch.add(x, 0.013, z, w, 0.012, d, tint, { shadow: false, rotation: orientation });
+  scratchQuat.setFromAxisAngle(up, rotation);
+  batch.add(x, 0.013, z, w, 0.012, d, tint, { shadow: false, rotation: scratchQuat });
 }
 
 function addSafetyBlock(batch, { x, y = 0, z, w, d, h }) {
@@ -261,13 +286,13 @@ function addSafetyBlock(batch, { x, y = 0, z, w, d, h }) {
   batch.add(x, y + h * 0.83, z, w, h * 0.33, d + 0.007, AMBER);
   const length = Math.max(w, d);
   const steps = Math.ceil(length / 0.48);
-  const rotation = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -0.49);
-  const rotationSide = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.49);
+  scratchQuat.setFromAxisAngle(zAxis, -0.49);
+  scratchSideQuat.setFromAxisAngle(xAxis, 0.49);
   for (let i = 0; i < steps; i++) {
     const along = length * ((i + 0.5) / steps - 0.5);
     for (const side of [-1, 1]) {
-      if (w >= d) batch.add(x + along, y + h * 0.82, z + side * (d * 0.5 + 0.006), 0.17, h * 0.29, 0.018, DARK_STEEL, { rotation, shadow: false });
-      else batch.add(x + side * (w * 0.5 + 0.006), y + h * 0.82, z + along, 0.018, h * 0.29, 0.17, DARK_STEEL, { rotation: rotationSide, shadow: false });
+      if (w >= d) batch.add(x + along, y + h * 0.82, z + side * (d * 0.5 + 0.006), 0.17, h * 0.29, 0.018, DARK_STEEL, { rotation: scratchQuat, shadow: false });
+      else batch.add(x + side * (w * 0.5 + 0.006), y + h * 0.82, z + along, 0.018, h * 0.29, 0.17, DARK_STEEL, { rotation: scratchSideQuat, shadow: false });
     }
   }
 }
@@ -275,9 +300,9 @@ function addSafetyBlock(batch, { x, y = 0, z, w, d, h }) {
 function container(batch, { x = 0, y = 0, z = 0, w, d, h, tint, palletHeight = 0, shadow = true, detailed = true }) {
   const options = { shadow };
   const ribOptions = { shadow: false };
-  const trim = new THREE.Color(tint).multiplyScalar(0.65).getHex();
-  const light = new THREE.Color(tint).lerp(new THREE.Color(0xcdd0bc), 0.27).getHex();
-  const roof = new THREE.Color(tint).lerp(new THREE.Color(0xcdd0bc), 0.13).getHex();
+  const trim = trimColor.set(tint).multiplyScalar(0.65).getHex();
+  const light = lightColor.set(tint).lerp(mixBase, 0.27).getHex();
+  const roof = roofColor.set(tint).lerp(mixBase, 0.13).getHex();
   const shellHeight = h - palletHeight;
   const yCenter = y + h / 2 + palletHeight / 2;
   batch.add(x, yCenter, z, w - 0.09, shellHeight, d - 0.08, tint, options);
@@ -445,6 +470,8 @@ function ship(batch, details, mobile) {
   const hull = new THREE.Mesh(hullGeometry, new THREE.MeshStandardMaterial({ color: 0x374f5d, roughness: 0.64 }));
   hull.rotation.x = Math.PI / 2;
   hull.position.set(x, 1.75, z);
+  hull.matrixAutoUpdate = false;
+  hull.updateMatrix();
   details.add(hull);
   batch.add(x - 0.9, 1.76, z + 1.5, 9.95, 0.31, 23.3, 0x756f62, { shadow: false });
   batch.add(x - 0.8, 3.6, z - 8.5, 7.7, 3.6, 4.5, 0xcac1a5, { shadow: false });
@@ -470,11 +497,15 @@ function ship(batch, details, mobile) {
 
 function buildDock(mobile) {
   const group = new THREE.Group();
+  group.matrixAutoUpdate = false;
+  group.updateMatrix();
   const batch = new Batch();
   const slab = new THREE.Mesh(new THREE.PlaneGeometry(54, 66), new THREE.MeshStandardMaterial({ map: concreteTexture(), roughness: 0.94 }));
   slab.rotation.x = -Math.PI / 2;
   slab.position.set(6, 0, 6);
   slab.receiveShadow = true;
+  slab.matrixAutoUpdate = false;
+  slab.updateMatrix();
   group.add(slab);
   batch.add(6, -0.45, 6, 54, 0.88, 66, 0x646762, { shadow: false });
   batch.add(-20.87, 0.035, 6, 0.34, 0.09, 65.8, 0xbbb49c, { shadow: false });
@@ -606,7 +637,7 @@ export function createYard(scene, initialStage, { mobile = false } = {}) {
     setStage,
     updateShadows,
     update(elapsed) {
-      water.material.uniforms.time.value = elapsed;
+      water.userData.timeUniform.value = elapsed;
     },
   };
 }
