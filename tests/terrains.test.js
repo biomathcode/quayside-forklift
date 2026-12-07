@@ -97,3 +97,25 @@ test('steel wharf ramp elevates the forklift, pitches smoothly, and supports upp
   assert.equal(wharf.blocked, true);
   assert.ok(wharf.player.z > 10.5);
 });
+
+test('render pose interpolates smoothly at 120 Hz without step judder', () => {
+  const sim = createSimulation(0);
+  Object.assign(sim.player, { x: 6, z: -8, yaw: 0 });
+  for (let i = 0; i < 60; i += 1) sim.update(1 / 60, { drive: 1 });
+
+  const deltas = [];
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0, steer: 0, liftHeight: 0 };
+  sim.getRenderPose(pose);
+  let prevZ = pose.z;
+
+  for (let i = 0; i < 12; i += 1) {
+    sim.update(1 / 120, { drive: 1 });
+    sim.getRenderPose(pose);
+    deltas.push(pose.z - prevZ);
+    prevZ = pose.z;
+  }
+
+  for (const delta of deltas) {
+    assert.ok(delta > 0.03 && delta < 0.06, `expected smooth 120 Hz step delta, got ${delta}`);
+  }
+});

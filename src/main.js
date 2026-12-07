@@ -55,12 +55,14 @@ const lookPosition = new THREE.Vector3();
 const lookTarget = new THREE.Vector3();
 const screenPoint = new THREE.Vector3();
 const labelPose = { x: 0, y: 0, z: 0 };
+const renderPlayer = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0, steer: 0, liftHeight: MIN_LIFT };
+const renderCarried = { x: 0, y: 0, z: 0, yaw: 0 };
 const activeTouchNames = new Set();
 const inputState = { drive: 0, turn: 0, lift: 0 };
 const cargoById = new Map();
 const inFlightSubmitTimes = [];
 const MAX_IN_FLIGHT_FRAMES = 2;
-const MAX_IN_FLIGHT_AGE_MS = 50;
+const MAX_IN_FLIGHT_AGE_MS = 90;
 
 const markerWidth = CARGO.width + 0.36;
 const markerDepth = CARGO.depth + 0.32;
@@ -298,8 +300,8 @@ function resize() {
   }
 }
 
-function moveCamera(dt, snap) {
-  const { x, y = 0, z, yaw, liftHeight } = simulation.player;
+function moveCamera(dt, snap, pose = simulation.player) {
+  const { x, y = 0, z, yaw, liftHeight } = pose;
   const sin = Math.sin(yaw);
   const cos = Math.cos(yaw);
   const narrow = camera.aspect < 1.1;
@@ -320,7 +322,7 @@ function moveCamera(dt, snap) {
     lookPosition.set(x + sin * 3.8, y + liftHeight + 0.25, z + cos * 3.8);
   }
 
-  if (snap || reducedMotion.matches) {
+  if (snap || cameraIndex === 3 || reducedMotion.matches) {
     camera.position.copy(cameraPosition);
     lookTarget.copy(lookPosition);
   } else {
@@ -333,7 +335,8 @@ function moveCamera(dt, snap) {
 }
 
 function updateGraphics(dt, now) {
-  const { player, cargo, carried, activeCargo } = simulation;
+  const { cargo, carried, activeCargo } = simulation;
+  const player = simulation.getRenderPose(renderPlayer, carried ? renderCarried : null);
   forklift.group.position.set(player.x, player.y ?? 0, player.z);
   forklift.group.rotation.set(player.pitch ?? 0, player.yaw, 0);
   forklift.update(player, dt, {
@@ -344,17 +347,18 @@ function updateGraphics(dt, now) {
   let hasLabelPose = false;
   for (let index = 0; index < cargo.length; index += 1) {
     const item = cargo[index];
-    cargoMeshes[index].position.set(item.x, item.y, item.z);
-    cargoMeshes[index].rotation.y = item.yaw;
+    const pose = item === carried ? renderCarried : item;
+    cargoMeshes[index].position.set(pose.x, pose.y, pose.z);
+    cargoMeshes[index].rotation.y = pose.yaw;
     const support = item.target.support ? cargoById.get(item.target.support) : null;
     const targetAvailable = !support || support.delivered;
     targetMeshes[index].visible = !item.delivered && targetAvailable;
     if (item === activeCargo) {
       hasLabelPose = true;
       if (!carried) {
-        labelPose.x = item.x;
-        labelPose.y = item.y + CARGO.height + 0.48;
-        labelPose.z = item.z;
+        labelPose.x = pose.x;
+        labelPose.y = pose.y + CARGO.height + 0.48;
+        labelPose.z = pose.z;
       } else if (targetAvailable) {
         labelPose.x = item.target.x;
         labelPose.y = item.target.y + 0.63;
@@ -372,7 +376,7 @@ function updateGraphics(dt, now) {
     pickupMarker.rotation.y = activeCargo.yaw;
   }
 
-  moveCamera(dt, cameraSnap);
+  moveCamera(dt, cameraSnap, player);
   cameraSnap = false;
   projectWorldLabel(hasLabelPose ? labelPose : null);
   if (!reducedMotion.matches) yard.update(now / 1000);
@@ -636,6 +640,7 @@ function startStage(index) {
   hadReadyAction = false;
   lastBumps = 0;
   lastMapKey = '';
+  inFlightSubmitTimes.length = 0;
   yard.setStage(simulation.stage);
   rebuildCargo();
   updateManifest(ui, simulation, stageIndex, completed, records);

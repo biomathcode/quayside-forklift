@@ -155,11 +155,57 @@ export function createSimulation(stageIndex = 0) {
     steer: 0,
     liftHeight: MIN_LIFT,
   };
+  const previousPlayer = { ...player };
   const cargo = stage.cargo.map((item) => ({ ...item, delivered: false }));
+  const previousCarried = { x: 0, y: 0, z: 0, yaw: 0 };
+  let previousCarriedId = null;
   let lastBump = -Infinity;
   let carryFlip = 0;
   let feedbackSerial = 0;
   let timeToSimulate = 0;
+
+  function syncPreviousPose() {
+    Object.assign(previousPlayer, player);
+    previousCarriedId = sim.carried?.id ?? null;
+    if (sim.carried) {
+      previousCarried.x = sim.carried.x;
+      previousCarried.y = sim.carried.y;
+      previousCarried.z = sim.carried.z;
+      previousCarried.yaw = sim.carried.yaw;
+    }
+  }
+
+  function lerpAngle(from, to, t) {
+    return from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * t;
+  }
+
+  function getRenderPose(outPlayer, outCarried) {
+    const t = sim.complete ? 1 : clamp(timeToSimulate / STEP_SECONDS, 0, 1);
+    const blend = (from, to) => from + (to - from) * t;
+    outPlayer.x = blend(previousPlayer.x, player.x);
+    outPlayer.y = blend(previousPlayer.y, player.y);
+    outPlayer.z = blend(previousPlayer.z, player.z);
+    outPlayer.yaw = lerpAngle(previousPlayer.yaw, player.yaw, t);
+    outPlayer.pitch = lerpAngle(previousPlayer.pitch, player.pitch, t);
+    outPlayer.speed = blend(previousPlayer.speed, player.speed);
+    outPlayer.steer = blend(previousPlayer.steer, player.steer);
+    outPlayer.liftHeight = blend(previousPlayer.liftHeight, player.liftHeight);
+
+    if (outCarried && sim.carried) {
+      if (previousCarriedId === sim.carried.id) {
+        outCarried.x = blend(previousCarried.x, sim.carried.x);
+        outCarried.y = blend(previousCarried.y, sim.carried.y);
+        outCarried.z = blend(previousCarried.z, sim.carried.z);
+        outCarried.yaw = lerpAngle(previousCarried.yaw, sim.carried.yaw, t);
+      } else {
+        outCarried.x = sim.carried.x;
+        outCarried.y = sim.carried.y;
+        outCarried.z = sim.carried.z;
+        outCarried.yaw = sim.carried.yaw;
+      }
+    }
+    return outPlayer;
+  }
 
   const sim = {
     stage,
@@ -181,6 +227,7 @@ export function createSimulation(stageIndex = 0) {
     get alignment() {
       return getAlignment();
     },
+    getRenderPose,
     update,
     interact,
   };
@@ -311,6 +358,7 @@ export function createSimulation(stageIndex = 0) {
     const turn = axis(input, "turn");
     const lift = axis(input, "lift");
     while (timeToSimulate + 1e-9 >= STEP_SECONDS) {
+      syncPreviousPose();
       sim.elapsed += STEP_SECONDS;
       step(STEP_SECONDS, drive, turn, lift);
       timeToSimulate = Math.max(0, timeToSimulate - STEP_SECONDS);
@@ -415,6 +463,7 @@ export function createSimulation(stageIndex = 0) {
       carryFlip = flip;
       sim.carried = item;
       Object.assign(item, load);
+      syncPreviousPose();
       return feedback("info", `${item.id} secured. Take it to bay ${target.id}.`);
     }
 
@@ -425,6 +474,7 @@ export function createSimulation(stageIndex = 0) {
       sim.delivered += 1;
       sim.complete = sim.delivered === cargo.length;
       if (sim.complete) player.speed = 0;
+      syncPreviousPose();
       return feedback("success", `${item.id} delivered to bay ${target.id}.`);
     }
 
@@ -434,6 +484,7 @@ export function createSimulation(stageIndex = 0) {
     const surface = restingHeight(item);
     if (surface === null) return feedback("warning", alignment.positionReady ? reason : "Lower the load to a clear surface before releasing.");
     release(item, { ...item, y: surface });
+    syncPreviousPose();
     return feedback("info", `${item.id} set down. Pick it up again to finish the delivery.`);
   }
 

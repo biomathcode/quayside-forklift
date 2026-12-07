@@ -1,0 +1,19 @@
+{
+  "name": "oil-rig-training",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "test": "node --test",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "navcat": "0.4.1",
+    "three": "0.186.1"
+  },
+  "devDependencies": {
+    "vite": "7.3.8"
+  }
+}
